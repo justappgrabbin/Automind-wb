@@ -8,6 +8,7 @@ data class ExecutionResult(
     val stdout: String,
     val stderr: String,
     val durationMs: Long,
+    val stepsExecuted: Int = 0,
     val errorType: String? = null,
     val errorFile: String? = null,
     val errorLine: Int? = null,
@@ -19,6 +20,7 @@ data class TestCaseResult(
     val name: String,
     val passed: Boolean,
     val durationMs: Long,
+    val stepsExecuted: Int = 0,
     val errorType: String? = null,
     val errorFile: String? = null,
     val errorLine: Int? = null,
@@ -35,7 +37,8 @@ data class TestSuiteResult(
     val syntaxError: String? = null,
     val syntaxErrorFile: String? = null,
     val syntaxErrorLine: Int? = null,
-    val totalDurationMs: Long
+    val totalDurationMs: Long,
+    val totalStepsExecuted: Int = 0
 ) {
     val passedCount: Int get() = tests.count { it.passed }
     val totalCount: Int get() = tests.size
@@ -50,14 +53,24 @@ class PyEvaluator(
     private val workspaceFiles: Map<String, String>,
     private val maxSteps: Int = 25_000
 ) {
+    companion object {
+        val BLOCKED_MODULES = setOf(
+            "os", "sys", "subprocess", "socket", "http", "urllib",
+            "shutil", "pathlib", "ctypes", "importlib", "builtins", "io", "pickle"
+        )
+        val BLOCKED_BUILTINS = setOf("open", "eval", "exec", "compile", "__import__", "input")
+    }
+
     val stdout = StringBuilder()
     private var steps = 0
+    private var totalSteps = 0
     private val stdlib = PyValueOps.buildStdlibModules()
     private val loadedModules = mutableMapOf<String, PyValue.PyModuleVal>()
     private val callStack = ArrayDeque<String>()
 
     private fun tick(fileName: String, line: Int) {
         steps++
+        totalSteps++
         if (steps > maxSteps) {
             throw PyRuntimeException(
                 errorType = "InfiniteLoopError",
@@ -75,6 +88,20 @@ class PyEvaluator(
             invokeCallable(fn, args, kwargs, file, line)
         }
         builtins.forEach { (k, v) -> env.setLocal(k, v) }
+        BLOCKED_BUILTINS.forEach { blockedName ->
+            env.setLocal(
+                blockedName,
+                PyValue.PyBuiltin(blockedName) { _, _, file, line ->
+                    throw PyRuntimeException(
+                        errorType = "SecurityError",
+                        fileName = file,
+                        line = line,
+                        message = "Sandbox blocked unauthorized builtin '$blockedName()'",
+                        callStack = callStack.toList()
+                    )
+                }
+            )
+        }
         env.setLocal("__name__", PyValue.PyStr("__main__"))
         return env
     }
@@ -82,6 +109,7 @@ class PyEvaluator(
     fun executeSource(source: String, fileName: String = "<script>", env: PyEnv = createRootEnv()): ExecutionResult {
         val start = System.currentTimeMillis()
         steps = 0
+        totalSteps = 0
         return try {
             val tokens = PyLexer(source, fileName).tokenize()
             val module = PyParser(tokens, fileName).parseModule()
@@ -94,6 +122,7 @@ class PyEvaluator(
                 stdout = stdout.toString(),
                 stderr = "",
                 durationMs = (System.currentTimeMillis() - start).coerceAtLeast(1),
+                stepsExecuted = totalSteps,
                 lastExprValue = if (lastVal != null && lastVal != PyValue.PyNone) lastVal.repr() else null
             )
         } catch (e: PySyntaxException) {
@@ -102,6 +131,7 @@ class PyEvaluator(
                 stdout = stdout.toString(),
                 stderr = e.message,
                 durationMs = (System.currentTimeMillis() - start).coerceAtLeast(1),
+                stepsExecuted = totalSteps,
                 errorType = "SyntaxError",
                 errorFile = e.fileName,
                 errorLine = e.line,
@@ -113,6 +143,7 @@ class PyEvaluator(
                 stdout = stdout.toString(),
                 stderr = "${e.errorType} in ${e.fileName}:${e.line}: ${e.message}",
                 durationMs = (System.currentTimeMillis() - start).coerceAtLeast(1),
+                stepsExecuted = totalSteps,
                 errorType = e.errorType,
                 errorFile = e.fileName,
                 errorLine = e.line,
@@ -205,7 +236,8 @@ class PyEvaluator(
                     TestCaseResult(
                         name = testName,
                         passed = true,
-                        durationMs = (System.currentTimeMillis() - tStart).coerceAtLeast(1)
+                        durationMs = (System.currentTimeMillis() - tStart).coerceAtLeast(1),
+                        stepsExecuted = steps
                     )
                 )
             } catch (e: PyRuntimeException) {
@@ -214,6 +246,7 @@ class PyEvaluator(
                         name = testName,
                         passed = false,
                         durationMs = (System.currentTimeMillis() - tStart).coerceAtLeast(1),
+                        stepsExecuted = steps,
                         errorType = e.errorType,
                         errorFile = e.fileName,
                         errorLine = e.line,
@@ -230,11 +263,22 @@ class PyEvaluator(
             testFileName = testFileName,
             tests = results,
             stdout = stdout.toString(),
-            totalDurationMs = (System.currentTimeMillis() - suiteStart).coerceAtLeast(1)
+            totalDurationMs = (System.currentTimeMillis() - suiteStart).coerceAtLeast(1),
+            totalStepsExecuted = totalSteps
         )
     }
 
     private fun loadModule(moduleName: String, fileName: String, line: Int): PyValue.PyModuleVal {
+        val rootMod = moduleName.substringBefore(".")
+        if (rootMod in BLOCKED_MODULES) {
+            throw PyRuntimeException(
+                errorType = "SecurityError",
+                fileName = fileName,
+                line = line,
+                message = "Sandbox blocked unauthorized module import '$moduleName'",
+                callStack = callStack.toList()
+            )
+        }
         stdlib[moduleName]?.let { return it }
         loadedModules[moduleName]?.let { return it }
         val targetFile = "$moduleName.py"

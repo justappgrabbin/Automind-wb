@@ -3,6 +3,8 @@ package com.example.agent
 object BuiltInAssignments {
     const val WORDCOUNT_ID = "wordcount"
     const val SELF_PLANNER_ID = "automind_planner"
+    const val LOG_METRICS_ID = "log_metrics"
+    const val PIPELINE_SYNTH_ID = "pipeline_synth"
     const val CALC_PARSER_ID = "calc_parser"
 
     val all: List<AssignmentSpec> = listOf(
@@ -11,6 +13,7 @@ object BuiltInAssignments {
             title = "wordcount.py",
             subtitle = "Primary Assignment · 3 Tests",
             isSelfRepair = false,
+            badgeTag = "CORE",
             targetFile = "wordcount.py",
             testFile = "test_wordcount.py",
             entryCommand = "pytest test_wordcount.py",
@@ -57,14 +60,89 @@ object BuiltInAssignments {
             )
         ),
         AssignmentSpec(
+            id = LOG_METRICS_ID,
+            title = "log_metrics.py",
+            subtitle = "L3 Generalization · 3 Tests",
+            isSelfRepair = false,
+            badgeTag = "L3 GEN",
+            targetFile = "log_metrics.py",
+            testFile = "test_log_metrics.py",
+            entryCommand = "pytest test_log_metrics.py",
+            description = "Unfamiliar telemetry log parser with different function & parameter names — tests Level 2/3 relational generalization of rules learned on wordcount.py.",
+            initialFiles = mapOf(
+                "log_metrics.py" to """
+                    # Unfamiliar project: telemetry log analyzer
+                    # Uses different identifiers (entry, payload, tag) than wordcount.py
+
+                    def count_log_tokens(entry):
+                        tokens = entry.split(" ")
+                        return len(tokens)
+
+                    def tag_histogram(payload):
+                        hist = {}
+                        for tag in payload.split():
+                            hist[tag] = hist.get(tag, 0) + 1
+                        return hist
+                """.trimIndent(),
+                "test_log_metrics.py" to """
+                    from log_metrics import count_log_tokens, tag_histogram
+
+                    def test_log_tokens_multiline():
+                        assert count_log_tokens("WARN   disk\tfull\nRETRY") == 4
+
+                    def test_log_tokens_blank():
+                        assert count_log_tokens("") == 0
+                        assert count_log_tokens("   \t ") == 0
+
+                    def test_tag_histogram_normalized():
+                        assert tag_histogram("WARN, warn! Error.") == {"warn": 2, "error": 1}
+                """.trimIndent()
+            )
+        ),
+        AssignmentSpec(
+            id = PIPELINE_SYNTH_ID,
+            title = "pipeline_synth.py",
+            subtitle = "L4 Composition · L5 Self-Extend",
+            isSelfRepair = false,
+            badgeTag = "L4/L5",
+            targetFile = "pipeline_synth.py",
+            testFile = "test_pipeline_synth.py",
+            entryCommand = "pytest test_pipeline_synth.py",
+            description = "Synthesize brand-new functions from executable primitives (L4 Composition) and promote the verified pipeline into a reusable capability (L5 Self-Extension).",
+            initialFiles = mapOf(
+                "pipeline_synth.py" to """
+                    # Unseen synthesis assignment: stub functions awaiting primitive composition
+
+                    def normalized_unique_words(raw_input):
+                        pass
+
+                    def distinct_word_count(raw_input):
+                        pass
+                """.trimIndent(),
+                "test_pipeline_synth.py" to """
+                    from pipeline_synth import normalized_unique_words, distinct_word_count
+
+                    def test_normalized_unique_words_sorted():
+                        assert normalized_unique_words("Beta! alpha, ALPHA, gamma.") == ["alpha", "beta", "gamma"]
+
+                    def test_normalized_unique_words_empty():
+                        assert normalized_unique_words("   ") == []
+
+                    def test_distinct_word_count():
+                        assert distinct_word_count("AutoMind, automind! Engine.") == 2
+                """.trimIndent()
+            )
+        ),
+        AssignmentSpec(
             id = SELF_PLANNER_ID,
             title = "automind_planner.py",
-            subtitle = "Self-Repair · 3 Tests",
+            subtitle = "Isolated Self-Repair · 3 Tests",
             isSelfRepair = true,
+            badgeTag = "SELF",
             targetFile = "automind_planner.py",
             testFile = "test_automind_planner.py",
             entryCommand = "pytest test_automind_planner.py",
-            description = "AutoMind inspects and repairs its own loop-termination guard and repair-candidate priority ranker.",
+            description = "AutoMind inspects and repairs its own loop-termination guard and strategy priority ranker (can also run in an isolated self-build copy).",
             initialFiles = mapOf(
                 "automind_planner.py" to """
                     # AutoMind Self-Hosted Loop Controller
@@ -104,6 +182,7 @@ object BuiltInAssignments {
             title = "calc_parser.py",
             subtitle = "Edge Cases & Math · 3 Tests",
             isSelfRepair = false,
+            badgeTag = "MATH",
             targetFile = "calc_parser.py",
             testFile = "test_calc_parser.py",
             entryCommand = "pytest test_calc_parser.py",

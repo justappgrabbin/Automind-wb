@@ -20,10 +20,12 @@ import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Loop
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.Loop
 import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material.icons.outlined.Verified
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -49,7 +51,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.ui.theme.HairlineBorder
 import com.example.ui.theme.IceText
 import com.example.ui.theme.MutedSteel
 import com.example.ui.theme.ObsidianBg
@@ -66,8 +67,9 @@ private data class NavDestination(
 
 private val Destinations = listOf(
     NavDestination(WorkbenchTab.LOOP, "Loop", Icons.Filled.Loop, Icons.Outlined.Loop),
-    NavDestination(WorkbenchTab.WORKSPACE, "Workspace", Icons.Filled.Code, Icons.Outlined.Code),
-    NavDestination(WorkbenchTab.CONSOLE, "Console", Icons.Filled.Terminal, Icons.Outlined.Terminal),
+    NavDestination(WorkbenchTab.PROVE, "Prove", Icons.Filled.Verified, Icons.Outlined.Verified),
+    NavDestination(WorkbenchTab.WORKSPACE, "Code", Icons.Filled.Code, Icons.Outlined.Code),
+    NavDestination(WorkbenchTab.CONSOLE, "Run", Icons.Filled.Terminal, Icons.Outlined.Terminal),
     NavDestination(WorkbenchTab.MEMORY, "Memory", Icons.Filled.Psychology, Icons.Outlined.Psychology)
 )
 
@@ -76,8 +78,15 @@ private val Destinations = listOf(
 fun AutoMindApp(viewModel: AutoMindViewModel) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val solutions by viewModel.learnedSolutions.collectAsStateWithLifecycle()
+    val failedApproaches by viewModel.failedApproaches.collectAsStateWithLifecycle()
+    val receipts by viewModel.provenanceReceipts.collectAsStateWithLifecycle()
+    val checkpoints by viewModel.checkpoints.collectAsStateWithLifecycle()
     val runs by viewModel.executionRuns.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+
+    val activeCheckpoint = remember(checkpoints, state.activeAssignment.id) {
+        checkpoints.firstOrNull { it.assignmentId == state.activeAssignment.id }
+    }
 
     LaunchedEffect(state.toastMessage) {
         val msg = state.toastMessage
@@ -124,8 +133,9 @@ fun AutoMindApp(viewModel: AutoMindViewModel) {
                                 color = IceText
                             )
                             Spacer(Modifier.width(8.dp))
+                            val maxLvl = solutions.maxOfOrNull { it.learningLevel } ?: 0
                             Text(
-                                text = "ENGINE",
+                                text = if (maxLvl > 0) "SELF-CULTIVATING · L$maxLvl" else "ZERO-LLM ENGINE",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = TealPrimary,
                                 modifier = Modifier
@@ -218,12 +228,21 @@ fun AutoMindApp(viewModel: AutoMindViewModel) {
                             WorkbenchTab.LOOP -> LoopScreen(
                                 state = state,
                                 learnedCount = solutions.size,
+                                activeCheckpoint = activeCheckpoint,
                                 onSelectAssignment = viewModel::selectAssignment,
-                                onRunRepairLoop = viewModel::runRepairLoop,
+                                onRunRepairLoop = { viewModel.runRepairLoop(stopAfterIteration = null) },
+                                onStepOnce = { viewModel.runRepairLoop(stopAfterIteration = 1) },
                                 onRunTestsOnly = viewModel::runTestsOnly,
                                 onResetAssignment = viewModel::resetActiveAssignment,
                                 onNewAssignment = { viewModel.setShowNewAssignmentDialog(true) },
                                 onOpenWorkspace = { viewModel.selectTab(WorkbenchTab.WORKSPACE) }
+                            )
+                            WorkbenchTab.PROVE -> ProveScreen(
+                                state = state,
+                                solutions = solutions,
+                                onRunAllProofs = viewModel::runAllAcceptanceProofs,
+                                onRunSingleProof = viewModel::runSingleProof,
+                                onRunSwarmCheck = viewModel::runSwarmVerification
                             )
                             WorkbenchTab.WORKSPACE -> WorkspaceScreen(
                                 state = state,
@@ -239,9 +258,12 @@ fun AutoMindApp(viewModel: AutoMindViewModel) {
                             )
                             WorkbenchTab.MEMORY -> MemoryScreen(
                                 solutions = solutions,
+                                failedApproaches = failedApproaches,
+                                receipts = receipts,
                                 runs = runs,
                                 onDeleteSolution = viewModel::deleteLearnedSolution,
-                                onClearAllSolutions = viewModel::clearLearnedMemory
+                                onClearAllSolutions = viewModel::clearLearnedMemory,
+                                onRevertReceipt = viewModel::revertReceipt
                             )
                         }
                     }

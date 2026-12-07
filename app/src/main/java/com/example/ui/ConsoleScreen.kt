@@ -70,11 +70,14 @@ fun ConsoleScreen(
             add("pytest")
             add("python $target")
             add("ast-inspect")
+            add("import os")
             when (state.activeAssignment.id) {
                 "wordcount" -> {
                     add("""count_words("hello   world\nfrom automind")""")
                     add("""word_frequencies("Hello, hello! World.")""")
                 }
+                "log_metrics" -> add("""tag_histogram("WARN, warn! Error.")""")
+                "pipeline_synth" -> add("""normalized_unique_words("Beta! alpha, ALPHA.")""")
                 "automind_planner" -> add("should_continue(5, 5, False)")
                 "calc_parser" -> add("safe_divide(10, 0)")
             }

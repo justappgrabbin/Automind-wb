@@ -1,26 +1,40 @@
 package com.example.agent
 
 import com.example.runtime.TestSuiteResult
+import java.security.MessageDigest
 
 enum class CapabilityStage(val label: String, val shortDesc: String) {
     READ("Read", "Inspect source files & workspace"),
     UNDERSTAND("Understand", "Parse AST, symbols & dependencies"),
     DIAGNOSE("Diagnose", "Locate failing function & root cause"),
-    COMPOSE("Compose", "Synthesize or recall minimal patch"),
-    EXECUTE("Execute", "Run code & test harness in sandbox"),
+    COMPOSE("Compose", "Recall, generalize, or compose primitives"),
+    EXECUTE("Execute", "Run code in isolated sandbox"),
     VERIFY("Verify", "Syntax check & assert 100% tests pass"),
-    CORRECT("Correct", "Refine patch from failure telemetry"),
-    LEARN("Learn", "Retain verified repair rule in DB"),
-    DELIVER("Deliver", "Emit verified diff & audit report")
+    CORRECT("Correct", "Adapt strategy from failure telemetry"),
+    LEARN("Learn", "Retain rules, failures & self-extensions"),
+    DELIVER("Deliver", "Emit SHA-256 receipt & verified diff")
 }
 
 enum class StageStatus { IDLE, RUNNING, PASSED, FAILED, RETRYING }
+
+enum class LearningLevel(val level: Int, val label: String, val description: String) {
+    L1_RECALL(1, "L1 · Recall", "Recalls exact verified repair for same function"),
+    L2_RECOGNITION(2, "L2 · Recognition", "Identifies same underlying fault in a different function"),
+    L3_GENERALIZATION(3, "L3 · Generalization", "Transfers relational transform across an unfamiliar project"),
+    L4_COMPOSITION(4, "L4 · Composition", "Composes executable primitives into a new function"),
+    L5_SELF_EXTENSION(5, "L5 · Self-Extension", "Promotes verified composition into reusable capability");
+
+    companion object {
+        fun fromInt(v: Int): LearningLevel = entries.firstOrNull { it.level == v } ?: L1_RECALL
+    }
+}
 
 data class AssignmentSpec(
     val id: String,
     val title: String,
     val subtitle: String,
     val isSelfRepair: Boolean,
+    val badgeTag: String? = null,
     val targetFile: String,
     val testFile: String,
     val entryCommand: String,
@@ -58,7 +72,7 @@ data class DiagnosisReport(
 )
 
 data class DiffLine(
-    val prefix: Char, // ' ', '-', '+'
+    val prefix: Char,
     val lineNumber: Int,
     val text: String
 )
@@ -71,6 +85,11 @@ data class ComposedPatch(
     val diffLines: List<DiffLine>,
     val fromLearnedMemory: Boolean,
     val learnedRuleId: Long? = null,
+    val learningLevel: LearningLevel = LearningLevel.L1_RECALL,
+    val relationDescription: String = "",
+    val primitivePipeline: String? = null,
+    val strategyKey: String = "",
+    val operationsEvaluated: Int = 1,
     val faultSignature: String,
     val category: String,
     val patternRegex: String,
@@ -85,22 +104,48 @@ data class LoopIterationRecord(
     val patch: ComposedPatch?,
     val testsAfter: TestSuiteResult,
     val durationMs: Long,
+    val operationsEvaluated: Int,
+    val stepsExecuted: Int,
+    val receiptId: Long? = null,
     val outcome: String
 )
 
 data class AgentRunResult(
     val assignmentId: String,
     val verified: Boolean,
+    val pausedAtCheckpoint: Boolean = false,
+    val resumedFromCheckpoint: Boolean = false,
     val iterations: List<LoopIterationRecord>,
     val understanding: WorkspaceUnderstanding,
     val finalTestSuite: TestSuiteResult,
     val deliveredDiff: List<DiffLine>,
     val newlyLearnedCount: Int,
     val reusedLearnedCount: Int,
+    val highestLearningLevel: LearningLevel = LearningLevel.L1_RECALL,
+    val totalOperations: Int = 0,
+    val totalStepsExecuted: Int = 0,
+    val heapDeltaKb: Long = 0,
     val stageStatuses: Map<CapabilityStage, StageStatus>,
     val totalDurationMs: Long,
     val auditReport: String
 )
+
+data class AcceptanceProofResult(
+    val id: String,
+    val title: String,
+    val requirement: String,
+    val passed: Boolean,
+    val durationMs: Long,
+    val evidenceSummary: String,
+    val metrics: Map<String, String> = emptyMap()
+)
+
+object ProvenanceHash {
+    fun sha256Short(text: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(text.toByteArray())
+        return digest.take(6).joinToString("") { "%02x".format(it) }
+    }
+}
 
 object SimpleDiff {
     fun compute(before: String, after: String): List<DiffLine> {

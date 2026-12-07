@@ -1,6 +1,7 @@
 <resources>
     <string name="app_name">AutoMind</string>
     <string name="nav_loop">Loop</string>
+    <string name="nav_prove">Prove</string>
     <string name="nav_workspace">Workspace</string>
     <string name="nav_console">Console</string>
     <string name="nav_memory">Memory</string>

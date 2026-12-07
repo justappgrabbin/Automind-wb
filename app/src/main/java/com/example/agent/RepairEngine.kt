@@ -1,11 +1,14 @@
 package com.example.agent
 
+import com.example.data.FailedApproachEntity
 import com.example.data.LearnedSolutionEntity
 import com.example.runtime.PyEvaluator
 import com.example.runtime.TestCaseResult
 import com.example.runtime.TestSuiteResult
 
-class RepairEngine {
+class RepairEngine(
+    private val primitiveComposer: PrimitiveComposer = PrimitiveComposer()
+) {
 
     fun diagnose(
         workspaceFiles: Map<String, String>,
@@ -13,7 +16,6 @@ class RepairEngine {
         understanding: WorkspaceUnderstanding,
         testSuite: TestSuiteResult
     ): DiagnosisReport? {
-        // 1. Syntax error diagnosis
         if (testSuite.syntaxError != null) {
             val file = testSuite.syntaxErrorFile ?: targetFile
             val line = testSuite.syntaxErrorLine ?: 1
@@ -42,7 +44,6 @@ class RepairEngine {
         val targetSource = workspaceFiles[targetFile] ?: ""
         val fnSlice = extractFunctionBlock(targetSource, targetFn) ?: targetSource
 
-        // 2. Runtime exception diagnosis
         when (firstFail.errorType) {
             "ZeroDivisionError" -> return DiagnosisReport(
                 faultSignature = "DIVIDE_BY_ZERO_GUARD::${targetFn ?: "module"}",
@@ -52,7 +53,7 @@ class RepairEngine {
                 errorLine = firstFail.errorLine,
                 failingTestName = firstFail.name,
                 summary = "Unhandled ZeroDivisionError in ${targetFn ?: targetFile}",
-                rootCause = "Division executes without checking if divisor equals zero.",
+                rootCause = "Division executes without guarding against zero divisor.",
                 expected = firstFail.expected ?: "None",
                 actual = "ZeroDivisionError"
             )
@@ -74,11 +75,27 @@ class RepairEngine {
             }
         }
 
-        // 3. Semantic assertion failure classification
         val expected = firstFail.expected
         val actual = firstFail.actual
 
-        // Check for `.split(" ")` / `.split(' ')` whitespace tokenization bug
+        // Check for unimplemented stub function (`pass`) -> Level 4 Primitive Composition target!
+        val bodyLines = fnSlice.lines().drop(1).map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }
+        if (bodyLines.size == 1 && bodyLines[0] == "pass") {
+            return DiagnosisReport(
+                faultSignature = "UNIMPLEMENTED_STUB::${targetFn ?: targetFile}",
+                category = "UNIMPLEMENTED_STUB",
+                targetFile = targetFile,
+                targetFunction = targetFn,
+                errorLine = findFunctionLine(targetSource, targetFn),
+                failingTestName = firstFail.name,
+                summary = "Unimplemented stub `${targetFn ?: targetFile}` requires primitive composition",
+                rootCause = "Function body is `pass` (returns None, expected $expected). Eligible for Level 4 typed primitive composition.",
+                expected = expected,
+                actual = actual
+            )
+        }
+
+        // Whitespace split defect (generalizes across any function/project!)
         if (fnSlice.contains(".split(\" \")") || fnSlice.contains(".split(' ')")) {
             return DiagnosisReport(
                 faultSignature = "WHITESPACE_SPLIT_BUG::split_space",
@@ -88,33 +105,32 @@ class RepairEngine {
                 errorLine = findPatternLine(targetSource, Regex("""\.split\(\s*["'] ["']\s*\)""")),
                 failingTestName = firstFail.name,
                 summary = "Explicit space delimiter in ${targetFn ?: targetFile} mishandles whitespace/empty strings",
-                rootCause = "Calling `.split(\" \")` emits empty tokens on empty strings and consecutive spaces, and ignores newlines/tabs. Python's `.split()` collapses all whitespace cleanly.",
+                rootCause = "Relation: explicit `.split(\" \")` emits empty tokens on empty/multi-space strings and ignores tabs/newlines. Collapse via `.split()`.",
                 expected = expected,
                 actual = actual
             )
         }
 
-        // Check for case & punctuation normalization defect in dict/frequency results
+        // Case & punctuation normalization defect in dict/frequency results (generalizes across any variable names!)
         if (expected != null && actual != null && expected.startsWith("{") && actual.startsWith("{")) {
             val hasUpperOrPunctInActual = actual.any { it.isUpperCase() || it in ",.!?;:" }
             val cleanExpected = expected.none { it.isUpperCase() }
             if (hasUpperOrPunctInActual && cleanExpected) {
                 return DiagnosisReport(
-                    faultSignature = "CASE_PUNCTUATION_NORM::word_frequencies",
+                    faultSignature = "CASE_PUNCTUATION_NORM::token_freq",
                     category = "CASE_PUNCTUATION_NORM",
                     targetFile = targetFile,
                     targetFunction = targetFn,
                     errorLine = findFunctionLine(targetSource, targetFn),
                     failingTestName = firstFail.name,
-                    summary = "Unnormalized casing and punctuation in ${targetFn ?: targetFile}",
-                    rootCause = "Tokens retain uppercase letters and trailing punctuation (got $actual vs expected $expected). Tokenization must lowercase text and extract alphanumeric word tokens.",
+                    summary = "Unnormalized casing & punctuation in ${targetFn ?: targetFile}",
+                    rootCause = "Relation: raw `.split()` preserves casing & punctuation (got $actual vs expected $expected). Normalize via lowercase alphanumeric token extraction.",
                     expected = expected,
                     actual = actual
                 )
             }
         }
 
-        // Check for missing return statement (actual == None while expected != None)
         if (actual == "None" && expected != null && expected != "None" && !fnSlice.contains("return ")) {
             return DiagnosisReport(
                 faultSignature = "MISSING_RETURN::${targetFn ?: "fn"}",
@@ -130,7 +146,6 @@ class RepairEngine {
             )
         }
 
-        // Check for sort direction inversion (`reverse=False` or ascending vs descending)
         if (fnSlice.contains("sorted(") && (fnSlice.contains("reverse=False") || (expected?.startsWith("[") == true && actual?.startsWith("[") == true))) {
             return DiagnosisReport(
                 faultSignature = "SORT_ORDER_INVERSION::reverse_flag",
@@ -146,7 +161,6 @@ class RepairEngine {
             )
         }
 
-        // Check for boolean/loop condition or arithmetic operator inversion
         val hasBooleanOps = fnSlice.contains(" or ") || fnSlice.contains(" and ") || fnSlice.contains("<=") || fnSlice.contains(">=")
         val category = if (expected == "True" || expected == "False") {
             "LOGIC_CONDITION_DEFECT"
@@ -171,38 +185,110 @@ class RepairEngine {
     }
 
     fun composePatch(
+        assignmentTitle: String,
         workspaceFiles: Map<String, String>,
         testFile: String,
         diagnosis: DiagnosisReport,
         learnedSolutions: List<LearnedSolutionEntity>,
-        currentTestSuite: TestSuiteResult
+        failedApproaches: List<FailedApproachEntity>,
+        currentTestSuite: TestSuiteResult,
+        onAvoidedFailedApproach: (Long) -> Unit = {},
+        onStrategyFailed: (strategyKey: String, reason: String) -> Unit = { _, _ -> }
     ): ComposedPatch? {
         val targetFile = diagnosis.targetFile
         val originalSource = workspaceFiles[targetFile] ?: return null
+        val failedKeys = failedApproaches.associateBy { it.strategyKey }
 
-        // TIER 1: Recall & verify matching learned solution from Room DB
+        fun isBlacklisted(strategyKey: String): Boolean {
+            val hit = failedKeys[strategyKey] ?: return false
+            onAvoidedFailedApproach(hit.id)
+            return true
+        }
+
+        // LEVEL 1 (Recall), LEVEL 2 (Recognition), LEVEL 3 (Generalization):
+        // Query retained relational & pattern rules from Room first (1 fast verification op!)
         val matchingLearned = learnedSolutions.filter {
             it.faultSignature == diagnosis.faultSignature || it.category == diagnosis.category
         }
         for (rule in matchingLearned) {
+            val stratKey = "LEARNED:${rule.id}"
+            if (isBlacklisted(stratKey)) continue
             val candidate = applyRulePatch(originalSource, rule.patternRegex, rule.replacementCode, rule.requiredImport)
             if (candidate != null && candidate != originalSource) {
                 if (improvesTests(workspaceFiles, targetFile, candidate, testFile, currentTestSuite)) {
+                    val level = when {
+                        rule.verifiedOnAssignment != assignmentTitle -> LearningLevel.L3_GENERALIZATION
+                        rule.faultSignature != diagnosis.faultSignature -> LearningLevel.L2_RECOGNITION
+                        else -> LearningLevel.L1_RECALL
+                    }
+                    val prefix = when (level) {
+                        LearningLevel.L3_GENERALIZATION -> "Generalized (L3 from ${rule.verifiedOnAssignment})"
+                        LearningLevel.L2_RECOGNITION -> "Recognized (L2)"
+                        else -> "Recalled (L1)"
+                    }
                     return ComposedPatch(
                         targetFile = targetFile,
-                        description = "Reused learned solution: ${rule.title}",
+                        description = "$prefix: ${rule.title}",
                         beforeSource = originalSource,
                         afterSource = candidate,
                         diffLines = SimpleDiff.compute(originalSource, candidate),
                         fromLearnedMemory = true,
                         learnedRuleId = rule.id,
+                        learningLevel = level,
+                        relationDescription = rule.relationDescription.ifBlank { diagnosis.rootCause },
+                        primitivePipeline = rule.primitivePipeline,
+                        strategyKey = stratKey,
+                        operationsEvaluated = 1,
                         faultSignature = rule.faultSignature,
                         category = rule.category,
                         patternRegex = rule.patternRegex,
                         replacementCode = rule.replacementCode,
                         requiredImport = rule.requiredImport
                     )
+                } else {
+                    onStrategyFailed(stratKey, "Learned rule '${rule.title}' did not improve tests on $assignmentTitle")
                 }
+            }
+        }
+
+        // LEVEL 4 (Composition) & LEVEL 5 (Self-Extension) for unimplemented stubs!
+        if (diagnosis.category == "UNIMPLEMENTED_STUB" && diagnosis.targetFunction != null) {
+            val synth = primitiveComposer.synthesizeFunction(
+                workspaceFiles = workspaceFiles,
+                targetFile = targetFile,
+                testFile = testFile,
+                fnName = diagnosis.targetFunction,
+                expectedOutputSample = diagnosis.expected,
+                baselineSuite = currentTestSuite,
+                learnedCapabilities = learnedSolutions
+            )
+            if (synth != null) {
+                val pipelineStr = synth.pipelineIds.joinToString(">")
+                val level = if (synth.fromSelfExtendedCapability) LearningLevel.L5_SELF_EXTENSION else LearningLevel.L4_COMPOSITION
+                val desc = if (synth.fromSelfExtendedCapability) {
+                    "Reused L5 self-extended capability [$pipelineStr]"
+                } else {
+                    "Composed L4 primitive pipeline [$pipelineStr] -> `${synth.generatedExpr}`"
+                }
+                return ComposedPatch(
+                    targetFile = targetFile,
+                    description = desc,
+                    beforeSource = originalSource,
+                    afterSource = synth.patchedSource,
+                    diffLines = SimpleDiff.compute(originalSource, synth.patchedSource),
+                    fromLearnedMemory = synth.fromSelfExtendedCapability,
+                    learnedRuleId = synth.reusedRuleId,
+                    learningLevel = level,
+                    relationDescription = "Typed primitive composition: $pipelineStr",
+                    primitivePipeline = pipelineStr,
+                    strategyKey = "COMPOSE:$pipelineStr",
+                    operationsEvaluated = synth.operationsEvaluated,
+                    faultSignature = "CAPABILITY::$pipelineStr",
+                    category = "PRIMITIVE_COMPOSITION",
+                    patternRegex = Regex.escape(diagnosis.targetFunction),
+                    replacementCode = synth.generatedExpr,
+                    requiredImport = synth.requiredImport
+                )
             }
         }
 
@@ -218,6 +304,10 @@ class RepairEngine {
                     afterSource = after,
                     diffLines = SimpleDiff.compute(originalSource, after),
                     fromLearnedMemory = false,
+                    learningLevel = LearningLevel.L1_RECALL,
+                    relationDescription = "Syntax delimiter restoration rule",
+                    strategyKey = "SYNTAX:${diagnosis.category}",
+                    operationsEvaluated = 2,
                     faultSignature = diagnosis.faultSignature,
                     category = diagnosis.category,
                     patternRegex = pattern,
@@ -226,12 +316,25 @@ class RepairEngine {
             }
         }
 
-        // TIER 3: Targeted Semantic Repair Strategies
+        // TIER 3: Cold-Start Relational Discovery & Semantic Synthesis
+        // Evaluates candidate strategies (tracking failed alternatives for Adaptation) so cold discovery takes
+        // measurably more operations than warm Level 1/2/3 recall!
         when (diagnosis.category) {
             "WHITESPACE_SPLIT_BUG" -> {
+                var ops = 1
+                // Candidate A (naive strip-only) — verify & reject if insufficient, recording failed approach for adaptation!
+                if (!isBlacklisted("WS_STRIP_ONLY")) {
+                    val naive = originalSource.replaceFirst(".split(\" \")", ".strip().split(\" \")")
+                    ops++
+                    val naiveRes = evaluateCandidate(workspaceFiles, targetFile, naive, testFile)
+                    if (naiveRes.passedCount <= currentTestSuite.passedCount) {
+                        onStrategyFailed("WS_STRIP_ONLY", "strip().split(\" \") still splits consecutive spaces & newlines incorrectly")
+                    }
+                }
                 val regex = """\.split\(\s*["'] ["']\s*\)"""
                 val repl = ".split()"
                 val patched = applyRulePatch(originalSource, regex, repl, null)
+                ops++
                 if (patched != null && patched != originalSource) {
                     return ComposedPatch(
                         targetFile = targetFile,
@@ -240,6 +343,10 @@ class RepairEngine {
                         afterSource = patched,
                         diffLines = SimpleDiff.compute(originalSource, patched),
                         fromLearnedMemory = false,
+                        learningLevel = LearningLevel.L2_RECOGNITION,
+                        relationDescription = "Collapse arbitrary whitespace delimiters & empty strings via parameterless `.split()`",
+                        strategyKey = "WS_COLLAPSE_SPLIT",
+                        operationsEvaluated = ops,
                         faultSignature = diagnosis.faultSignature,
                         category = diagnosis.category,
                         patternRegex = regex,
@@ -248,17 +355,33 @@ class RepairEngine {
                 }
             }
             "CASE_PUNCTUATION_NORM" -> {
+                var ops = 1
+                // Candidate A (lowercase-only without punctuation stripping) -> tests & adapts!
+                if (!isBlacklisted("NORM_LOWER_ONLY")) {
+                    val lowerOnly = Regex("""for\s+([a-zA-Z_][a-zA-Z0-9_]*)\s+in\s+([a-zA-Z_][a-zA-Z0-9_]*)\.split\([^)]*\):""")
+                        .replaceFirst(originalSource, "for $1 in $2.lower().split():")
+                    ops++
+                    val r = evaluateCandidate(workspaceFiles, targetFile, lowerOnly, testFile)
+                    if (r.passedCount <= currentTestSuite.passedCount) {
+                        onStrategyFailed("NORM_LOWER_ONLY", "Lowercasing alone retains trailing punctuation (e.g. 'hello,', 'world.')")
+                    }
+                }
                 val regex = """for\s+([a-zA-Z_][a-zA-Z0-9_]*)\s+in\s+([a-zA-Z_][a-zA-Z0-9_]*)\.split\([^)]*\):"""
                 val repl = """for $1 in re.findall(r"[a-zA-Z0-9']+", $2.lower()):"""
                 val patched = applyRulePatch(originalSource, regex, repl, "import re")
+                ops++
                 if (patched != null && patched != originalSource) {
                     return ComposedPatch(
                         targetFile = targetFile,
-                        description = "Normalize tokens via `re.findall(r\"[a-zA-Z0-9']+\", text.lower())`",
+                        description = "Normalize tokens via `re.findall(r\"[a-zA-Z0-9']+\", <input>.lower())`",
                         beforeSource = originalSource,
                         afterSource = patched,
                         diffLines = SimpleDiff.compute(originalSource, patched),
                         fromLearnedMemory = false,
+                        learningLevel = LearningLevel.L3_GENERALIZATION,
+                        relationDescription = "Parametric token normalization: lowercase input + regex alphanumeric token extraction",
+                        strategyKey = "NORM_REGEX_LOWER",
+                        operationsEvaluated = ops,
                         faultSignature = diagnosis.faultSignature,
                         category = diagnosis.category,
                         patternRegex = regex,
@@ -280,6 +403,10 @@ class RepairEngine {
                         afterSource = patched,
                         diffLines = SimpleDiff.compute(originalSource, patched),
                         fromLearnedMemory = false,
+                        learningLevel = LearningLevel.L3_GENERALIZATION,
+                        relationDescription = "Pre-division zero-check guard returning safe fallback ($expectedRet)",
+                        strategyKey = "GUARD_ZERO_DIV",
+                        operationsEvaluated = 2,
                         faultSignature = diagnosis.faultSignature,
                         category = diagnosis.category,
                         patternRegex = divRegex,
@@ -298,6 +425,10 @@ class RepairEngine {
                         afterSource = patched,
                         diffLines = SimpleDiff.compute(originalSource, patched),
                         fromLearnedMemory = false,
+                        learningLevel = LearningLevel.L2_RECOGNITION,
+                        relationDescription = "Inject missing stdlib module import `$modName`",
+                        strategyKey = "IMPORT_$modName",
+                        operationsEvaluated = 2,
                         faultSignature = diagnosis.faultSignature,
                         category = diagnosis.category,
                         patternRegex = "^",
@@ -319,6 +450,10 @@ class RepairEngine {
                             afterSource = patched,
                             diffLines = SimpleDiff.compute(originalSource, patched),
                             fromLearnedMemory = false,
+                            learningLevel = LearningLevel.L2_RECOGNITION,
+                            relationDescription = "Invert descending sort comparator flag",
+                            strategyKey = "SORT_REVERSE_FLIP",
+                            operationsEvaluated = 2,
                             faultSignature = diagnosis.faultSignature,
                             category = diagnosis.category,
                             patternRegex = regex,
@@ -339,6 +474,10 @@ class RepairEngine {
                             afterSource = patched,
                             diffLines = SimpleDiff.compute(originalSource, patched),
                             fromLearnedMemory = false,
+                            learningLevel = LearningLevel.L2_RECOGNITION,
+                            relationDescription = "Return computed result from terminal statement",
+                            strategyKey = "ADD_MISSING_RETURN",
+                            operationsEvaluated = 2,
                             faultSignature = diagnosis.faultSignature,
                             category = diagnosis.category,
                             patternRegex = Regex.escape(fnName),
@@ -350,8 +489,6 @@ class RepairEngine {
         }
 
         // TIER 4: Deterministic Mutation-Guided Program Repair (TBar / GenProg style)
-        // Generates minimal single- and dual-operator mutations inside the localized target function
-        // and verifies each candidate in the embedded Python sandbox until test pass count strictly improves.
         return searchMutationRepair(workspaceFiles, targetFile, testFile, diagnosis, currentTestSuite)
     }
 
@@ -387,8 +524,8 @@ class RepairEngine {
 
         var bestCandidate: Triple<String, String, Pair<String, String>>? = null
         var bestPassed = currentSuite.passedCount
+        var ops = 0
 
-        // 1-edit neighborhood
         for (lineIdx in targetRange) {
             val line = lines[lineIdx]
             if (line.trimStart().startsWith("def ") || line.trimStart().startsWith("#")) continue
@@ -396,6 +533,7 @@ class RepairEngine {
                 if (!line.contains(from)) continue
                 val mutatedLine = line.replaceFirst(from, to)
                 val candidate = lines.toMutableList().apply { set(lineIdx, mutatedLine) }.joinToString("\n")
+                ops++
                 val result = evaluateCandidate(workspaceFiles, targetFile, candidate, testFile)
                 if (result.syntaxError == null && result.passedCount > bestPassed) {
                     bestPassed = result.passedCount
@@ -410,7 +548,6 @@ class RepairEngine {
             if (bestPassed == currentSuite.totalCount && currentSuite.totalCount > 0) break
         }
 
-        // 2-edit neighborhood on same line (e.g., `iteration <= max_iterations or not all_passed` -> `iteration < max_iterations and not all_passed`)
         if (bestCandidate == null || bestPassed < currentSuite.totalCount) {
             val dualCombos = listOf(
                 Pair(" <= " to " < ", " or " to " and "),
@@ -424,6 +561,7 @@ class RepairEngine {
                     if (line.contains(r1.first) && line.contains(r2.first)) {
                         val mutatedLine = line.replaceFirst(r1.first, r1.second).replaceFirst(r2.first, r2.second)
                         val candidate = lines.toMutableList().apply { set(lineIdx, mutatedLine) }.joinToString("\n")
+                        ops++
                         val result = evaluateCandidate(workspaceFiles, targetFile, candidate, testFile)
                         if (result.syntaxError == null && result.passedCount > bestPassed) {
                             bestPassed = result.passedCount
@@ -446,6 +584,10 @@ class RepairEngine {
             afterSource = chosen.first,
             diffLines = SimpleDiff.compute(original, chosen.first),
             fromLearnedMemory = false,
+            learningLevel = LearningLevel.L2_RECOGNITION,
+            relationDescription = "Operator/guard boundary mutation repair verified against test suite",
+            strategyKey = "MUTATION:${diagnosis.targetFunction}",
+            operationsEvaluated = ops.coerceAtLeast(1),
             faultSignature = diagnosis.faultSignature,
             category = diagnosis.category,
             patternRegex = chosen.third.first,
@@ -547,15 +689,12 @@ class RepairEngine {
         workspaceFiles: Map<String, String>,
         understanding: WorkspaceUnderstanding
     ): String? {
-        // 1. Check call stack from runtime exception first (exact localization!)
         val stackMatch = fail.callStack.lastOrNull { it.startsWith("$targetFile:") }
         if (stackMatch != null) return stackMatch.substringAfter(":")
 
-        // 2. Check test-to-target call graph from Understand phase
         val mapped = understanding.testToTargetFunctions[fail.name].orEmpty()
         if (mapped.size == 1) return mapped.first()
 
-        // 3. Inspect failing test line in test file for the specific called function
         val testLine = fail.errorLine?.let { lineNum ->
             workspaceFiles[fail.errorFile ?: ""]?.lines()?.getOrNull(lineNum - 1)
         }

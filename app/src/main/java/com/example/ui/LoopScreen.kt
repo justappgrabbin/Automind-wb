@@ -91,8 +91,10 @@ import com.example.ui.theme.VioletMemory
 fun LoopScreen(
     state: AutoMindUiState,
     learnedCount: Int,
+    activeCheckpoint: com.example.data.RepairCheckpointEntity?,
     onSelectAssignment: (String) -> Unit,
     onRunRepairLoop: () -> Unit,
+    onStepOnce: () -> Unit,
     onRunTestsOnly: () -> Unit,
     onResetAssignment: () -> Unit,
     onNewAssignment: () -> Unit,
@@ -128,14 +130,18 @@ fun LoopScreen(
                                     text = assignment.title,
                                     style = MaterialTheme.typography.labelMedium
                                 )
-                                if (assignment.isSelfRepair) {
+                                val badge = assignment.badgeTag
+                                if (badge != null) {
                                     Spacer(Modifier.width(6.dp))
                                     Text(
-                                        text = "SELF",
+                                        text = badge,
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = VioletMemory,
+                                        color = if (assignment.isSelfRepair || badge.startsWith("L")) VioletMemory else TealPrimary,
                                         modifier = Modifier
-                                            .background(VioletContainer, RoundedCornerShape(4.dp))
+                                            .background(
+                                                if (assignment.isSelfRepair || badge.startsWith("L")) VioletContainer else TealContainer,
+                                                RoundedCornerShape(4.dp)
+                                            )
                                             .padding(horizontal = 4.dp, vertical = 1.dp)
                                     )
                                 }
@@ -179,6 +185,34 @@ fun LoopScreen(
                     ),
                     modifier = Modifier.testTag("new_assignment_button")
                 )
+            }
+        }
+
+        // Active Checkpoint Recovery Banner
+        if (activeCheckpoint != null && !allPassed) {
+            item {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(AmberContainer.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
+                        .border(1.dp, AmberWarn.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
+                        .padding(12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "RECOVERY CHECKPOINT READY",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = AmberWarn
+                        )
+                        Text(
+                            text = "Paused after iter ${activeCheckpoint.completedIterations} (${activeCheckpoint.passedTests}/${activeCheckpoint.totalTests} verified). Run resumes without repeating work.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = IceText
+                        )
+                    }
+                }
             }
         }
 
@@ -306,7 +340,7 @@ fun LoopScreen(
                         // Primary Controls
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Button(
                                 onClick = onRunRepairLoop,
@@ -326,11 +360,28 @@ fun LoopScreen(
                                     contentDescription = null,
                                     modifier = Modifier.size(18.dp)
                                 )
-                                Spacer(Modifier.width(8.dp))
+                                Spacer(Modifier.width(6.dp))
                                 Text(
-                                    text = if (state.isRunningLoop) "Repairing..." else "Run Repair Loop",
+                                    text = when {
+                                        state.isRunningLoop -> "Repairing..."
+                                        activeCheckpoint != null && !allPassed -> "Resume Loop"
+                                        else -> "Run Repair Loop"
+                                    },
                                     style = MaterialTheme.typography.labelLarge
                                 )
+                            }
+
+                            OutlinedButton(
+                                onClick = onStepOnce,
+                                enabled = !state.isRunningLoop && !allPassed,
+                                border = BorderStroke(1.dp, HairlineBorder),
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp),
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("step_once_button")
+                            ) {
+                                Text("Step 1", color = TealPrimary, style = MaterialTheme.typography.labelLarge)
                             }
 
                             OutlinedButton(
@@ -338,6 +389,7 @@ fun LoopScreen(
                                 enabled = !state.isRunningLoop,
                                 border = BorderStroke(1.dp, HairlineBorder),
                                 shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp),
                                 modifier = Modifier
                                     .height(48.dp)
                                     .testTag("run_tests_button")
@@ -348,8 +400,6 @@ fun LoopScreen(
                                     tint = IceText,
                                     modifier = Modifier.size(18.dp)
                                 )
-                                Spacer(Modifier.width(4.dp))
-                                Text("Test", color = IceText, style = MaterialTheme.typography.labelLarge)
                             }
 
                             OutlinedButton(
@@ -357,7 +407,7 @@ fun LoopScreen(
                                 enabled = !state.isRunningLoop,
                                 border = BorderStroke(1.dp, HairlineBorder),
                                 shape = RoundedCornerShape(12.dp),
-                                contentPadding = PaddingValues(horizontal = 12.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp),
                                 modifier = Modifier
                                     .height(48.dp)
                                     .testTag("reset_workspace_button")
@@ -693,7 +743,7 @@ private fun IterationCard(iter: LoopIterationRecord) {
                         .background(TealContainer, RoundedCornerShape(6.dp))
                         .padding(horizontal = 7.dp, vertical = 2.dp)
                 )
-                if (iter.patch?.fromLearnedMemory == true) {
+                iter.patch?.let { patch ->
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -707,7 +757,11 @@ private fun IterationCard(iter: LoopIterationRecord) {
                             tint = VioletMemory,
                             modifier = Modifier.size(12.dp)
                         )
-                        Text("MEMORY REUSE", style = MaterialTheme.typography.labelSmall, color = VioletMemory)
+                        Text(
+                            text = patch.learningLevel.label,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = VioletMemory
+                        )
                     }
                 }
             }
@@ -737,6 +791,11 @@ private fun IterationCard(iter: LoopIterationRecord) {
                 color = TealPrimary
             )
         }
+        Text(
+            text = "ops: ${iter.operationsEvaluated} · vm steps: ${iter.stepsExecuted} · ${iter.durationMs}ms${iter.receiptId?.let { " · receipt #$it" } ?: ""}",
+            style = MaterialTheme.typography.labelSmall,
+            color = MutedSteel
+        )
     }
 }
 

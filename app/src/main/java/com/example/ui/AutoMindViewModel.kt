@@ -3,6 +3,8 @@ package com.example.ui
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.agent.AcceptanceProofResult
+import com.example.agent.AcceptanceProofRunner
 import com.example.agent.AgentRunResult
 import com.example.agent.AssignmentSpec
 import com.example.agent.AutoMindEngine
@@ -16,7 +18,10 @@ import com.example.agent.WorkspaceUnderstanding
 import com.example.data.AutoMindDatabase
 import com.example.data.AutoMindRepository
 import com.example.data.ExecutionRunEntity
+import com.example.data.FailedApproachEntity
 import com.example.data.LearnedSolutionEntity
+import com.example.data.ProvenanceReceiptEntity
+import com.example.data.RepairCheckpointEntity
 import com.example.data.WorkspaceStore
 import com.example.runtime.PyEvaluator
 import com.example.runtime.TestSuiteResult
@@ -30,7 +35,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-enum class WorkbenchTab { LOOP, WORKSPACE, CONSOLE, MEMORY }
+enum class WorkbenchTab { LOOP, PROVE, WORKSPACE, CONSOLE, MEMORY }
 
 data class ConsoleEntry(
     val id: Long,
@@ -53,10 +58,13 @@ data class AutoMindUiState(
     val currentTestSuite: TestSuiteResult? = null,
     val baselineDiff: List<DiffLine> = emptyList(),
     val isRunningLoop: Boolean = false,
-    val liveStatusMessage: String = "Ready — deterministic zero-LLM runtime initialized",
+    val liveStatusMessage: String = "Ready — self-cultivating zero-LLM engine initialized",
     val stageStatuses: Map<CapabilityStage, StageStatus> = CapabilityStage.entries.associateWith { StageStatus.IDLE },
     val lastRunResult: AgentRunResult? = null,
     val consoleEntries: List<ConsoleEntry> = emptyList(),
+    val proofResults: List<AcceptanceProofResult> = emptyList(),
+    val isRunningProofs: Boolean = false,
+    val swarmSummary: String? = null,
     val showNewAssignmentDialog: Boolean = false,
     val toastMessage: String? = null
 )
@@ -66,11 +74,21 @@ class AutoMindViewModel(application: Application) : AndroidViewModel(application
     private val repository = AutoMindRepository(AutoMindDatabase.getInstance(application).dao())
     private val analyzer = DependencyAnalyzer()
     private val engine = AutoMindEngine(workspaceStore, repository, analyzer)
+    private val proofRunner = AcceptanceProofRunner(application.filesDir, repository)
 
     private val _uiState = MutableStateFlow(AutoMindUiState())
     val uiState: StateFlow<AutoMindUiState> = _uiState.asStateFlow()
 
     val learnedSolutions: StateFlow<List<LearnedSolutionEntity>> = repository.learnedSolutions
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val failedApproaches: StateFlow<List<FailedApproachEntity>> = repository.failedApproaches
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val provenanceReceipts: StateFlow<List<ProvenanceReceiptEntity>> = repository.receipts
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val checkpoints: StateFlow<List<RepairCheckpointEntity>> = repository.checkpoints
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val executionRuns: StateFlow<List<ExecutionRunEntity>> = repository.executionRuns
@@ -120,19 +138,18 @@ class AutoMindViewModel(application: Application) : AndroidViewModel(application
                     } else if (suite.syntaxError != null) {
                         "SyntaxError detected — ready to run repair loop"
                     } else {
-                        "${suite.passedCount}/${suite.totalCount} tests passing — ready to run repair loop"
+                        "${suite.passedCount}/${suite.totalCount} tests passing — ready for autonomous repair"
                     }
                 )
             }
         }
     }
 
-    fun runRepairLoop() {
+    fun runRepairLoop(stopAfterIteration: Int? = null) {
         val state = _uiState.value
         if (state.isRunningLoop) return
         val assignment = state.activeAssignment
 
-        // Persist any unsaved editor draft before running
         if (state.hasUnsavedChanges) {
             workspaceStore.writeFile(assignment.id, state.selectedFileName, state.editorDraft)
         }
@@ -142,7 +159,11 @@ class AutoMindViewModel(application: Application) : AndroidViewModel(application
                 it.copy(
                     isRunningLoop = true,
                     stageStatuses = CapabilityStage.entries.associateWith { StageStatus.IDLE },
-                    liveStatusMessage = "Launching autonomous closed-loop repair..."
+                    liveStatusMessage = if (stopAfterIteration != null) {
+                        "Stepping 1 repair iteration (checkpoint mode)..."
+                    } else {
+                        "Launching autonomous closed-loop repair..."
+                    }
                 )
             }
 
@@ -150,7 +171,9 @@ class AutoMindViewModel(application: Application) : AndroidViewModel(application
                 engine.runClosedRepairLoop(
                     assignment = assignment,
                     maxIterations = 5,
-                    stepDelayMs = 150L
+                    stepDelayMs = 130L,
+                    stopAfterIteration = stopAfterIteration,
+                    resumeFromCheckpoint = true
                 ) { stages, msg ->
                     _uiState.update { cur ->
                         cur.copy(stageStatuses = stages, liveStatusMessage = msg)
@@ -174,22 +197,88 @@ class AutoMindViewModel(application: Application) : AndroidViewModel(application
                     baselineDiff = SimpleDiff.compute(initialSource, currentSource),
                     stageStatuses = result.stageStatuses,
                     lastRunResult = result,
-                    liveStatusMessage = if (result.verified) {
-                        "VERIFIED: ${result.finalTestSuite.passedCount}/${result.finalTestSuite.totalCount} passed in ${result.iterations.size} iteration(s)"
-                    } else {
-                        "Loop stopped at ${result.finalTestSuite.passedCount}/${result.finalTestSuite.totalCount} passing"
+                    liveStatusMessage = when {
+                        result.verified -> "VERIFIED [${result.highestLearningLevel.label}]: ${result.finalTestSuite.passedCount}/${result.finalTestSuite.totalCount} in ${result.totalOperations} ops"
+                        result.pausedAtCheckpoint -> "Checkpoint saved (${result.finalTestSuite.passedCount}/${result.finalTestSuite.totalCount}) — tap Run to resume"
+                        else -> "Loop halted at ${result.finalTestSuite.passedCount}/${result.finalTestSuite.totalCount} passing"
                     },
                     consoleEntries = listOf(
                         ConsoleEntry(
                             id = System.currentTimeMillis(),
-                            command = "automind repair ${assignment.title}",
+                            command = "automind repair ${assignment.title}${if (stopAfterIteration != null) " --step 1" else ""}",
                             stdout = result.auditReport,
-                            stderr = if (result.verified) "" else "Verification gate blocked delivery",
-                            success = result.verified,
+                            stderr = if (result.verified || result.pausedAtCheckpoint) "" else "Verification gate blocked delivery",
+                            success = result.verified || result.pausedAtCheckpoint,
                             durationMs = result.totalDurationMs
                         )
                     ) + it.consoleEntries
                 )
+            }
+        }
+    }
+
+    fun runAllAcceptanceProofs() {
+        if (_uiState.value.isRunningProofs) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isRunningProofs = true, proofResults = emptyList()) }
+            val collected = mutableListOf<AcceptanceProofResult>()
+            withContext(Dispatchers.Default) {
+                proofRunner.runAll { proof ->
+                    collected.add(proof)
+                    _uiState.update { it.copy(proofResults = collected.toList()) }
+                }
+            }
+            val passedCount = collected.count { it.passed }
+            _uiState.update {
+                it.copy(
+                    isRunningProofs = false,
+                    toastMessage = "Acceptance Suite complete: $passedCount/${collected.size} proofs verified"
+                )
+            }
+        }
+    }
+
+    fun runSingleProof(proofId: String) {
+        if (_uiState.value.isRunningProofs) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isRunningProofs = true) }
+            val result = withContext(Dispatchers.Default) { proofRunner.runSingle(proofId) }
+            _uiState.update { cur ->
+                val updated = cur.proofResults.toMutableList()
+                val idx = updated.indexOfFirst { it.id == result.id }
+                if (idx >= 0) updated[idx] = result else updated.add(result)
+                cur.copy(isRunningProofs = false, proofResults = updated)
+            }
+        }
+    }
+
+    fun runSwarmVerification() {
+        viewModelScope.launch {
+            val specs = workspaceStore.listAssignments()
+            val start = System.currentTimeMillis()
+            val results = withContext(Dispatchers.Default) {
+                engine.verifyWorkspacesInParallel(specs)
+            }
+            val elapsed = (System.currentTimeMillis() - start).coerceAtLeast(1)
+            val totalPassed = results.values.sumOf { it.passedCount }
+            val totalTests = results.values.sumOf { it.totalCount }
+            val verifiedMods = results.values.count { it.allPassed }
+            val summary = "Swarm verified ${specs.size} workspaces concurrently in ${elapsed}ms: $verifiedMods/${specs.size} green ($totalPassed/$totalTests tests)"
+            _uiState.update {
+                it.copy(
+                    swarmSummary = summary,
+                    toastMessage = summary
+                )
+            }
+        }
+    }
+
+    fun revertReceipt(receiptId: Long) {
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) { engine.revertReceipt(receiptId) }
+            if (ok) {
+                selectAssignment(_uiState.value.activeAssignment.id)
+                _uiState.update { it.copy(toastMessage = "Reverted change from receipt #$receiptId") }
             }
         }
     }
@@ -214,9 +303,9 @@ class AutoMindViewModel(application: Application) : AndroidViewModel(application
                     appendLine("SYNTAX ERROR: ${suite.syntaxError}")
                 } else {
                     suite.tests.forEach { t ->
-                        appendLine(if (t.passed) "PASS  ${t.name} (${t.durationMs}ms)" else "FAIL  ${t.name}: ${t.errorMessage}")
+                        appendLine(if (t.passed) "PASS  ${t.name} (${t.durationMs}ms, ${t.stepsExecuted} steps)" else "FAIL  ${t.name}: ${t.errorMessage}")
                     }
-                    appendLine("Summary: ${suite.passedCount}/${suite.totalCount} passed")
+                    appendLine("Summary: ${suite.passedCount}/${suite.totalCount} passed (${suite.totalStepsExecuted} VM steps)")
                 }
             }
 
@@ -227,7 +316,7 @@ class AutoMindViewModel(application: Application) : AndroidViewModel(application
                     understanding = understanding,
                     currentTestSuite = suite,
                     liveStatusMessage = if (suite.allPassed) {
-                        "All ${suite.totalCount}/${suite.totalCount} tests passed"
+                        "All ${suite.totalCount}/${suite.totalCount} tests passed (${suite.totalStepsExecuted} steps)"
                     } else if (suite.syntaxError != null) {
                         "SyntaxError in ${suite.syntaxErrorFile}:${suite.syntaxErrorLine}"
                     } else {
@@ -251,7 +340,10 @@ class AutoMindViewModel(application: Application) : AndroidViewModel(application
     fun resetActiveAssignment() {
         val assignment = _uiState.value.activeAssignment
         viewModelScope.launch {
-            withContext(Dispatchers.IO) { workspaceStore.resetWorkspace(assignment.id) }
+            withContext(Dispatchers.IO) {
+                workspaceStore.resetWorkspace(assignment.id)
+                repository.clearCheckpoint(assignment.id)
+            }
             selectAssignment(assignment.id)
             _uiState.update { it.copy(toastMessage = "Reset ${assignment.title} to broken baseline") }
         }
@@ -349,7 +441,7 @@ class AutoMindViewModel(application: Application) : AndroidViewModel(application
                         val out = buildString {
                             if (suite.syntaxError != null) appendLine(suite.syntaxError)
                             suite.tests.forEach { t ->
-                                appendLine(if (t.passed) "✓ ${t.name} (${t.durationMs}ms)" else "✗ ${t.name}: ${t.errorMessage}")
+                                appendLine(if (t.passed) "✓ ${t.name} (${t.durationMs}ms, ${t.stepsExecuted} steps)" else "✗ ${t.name}: ${t.errorMessage}")
                             }
                             if (suite.stdout.isNotBlank()) appendLine("--- stdout ---\n${suite.stdout.trimEnd()}")
                             appendLine("${suite.passedCount}/${suite.totalCount} passed")
@@ -378,9 +470,12 @@ class AutoMindViewModel(application: Application) : AndroidViewModel(application
                         ConsoleEntry(System.currentTimeMillis(), cmd, out, "", true, 2)
                     }
                     else -> {
-                        // Execute as live Python expression/snippet with target module pre-imported!
                         val modName = assignment.targetFile.removeSuffix(".py")
-                        val script = "from $modName import *\n$cmd"
+                        val script = if (cmd.startsWith("import ") || cmd.startsWith("open(") || cmd.startsWith("eval(") || cmd.startsWith("while ")) {
+                            cmd
+                        } else {
+                            "from $modName import *\n$cmd"
+                        }
                         val res = PyEvaluator(files).executeSource(script, "<console>")
                         val out = listOfNotNull(
                             res.stdout.trimEnd().takeIf { it.isNotBlank() },
@@ -427,7 +522,7 @@ class AutoMindViewModel(application: Application) : AndroidViewModel(application
     fun clearLearnedMemory() {
         viewModelScope.launch {
             repository.clearAllSolutions()
-            _uiState.update { it.copy(toastMessage = "Cleared learned solutions memory") }
+            _uiState.update { it.copy(toastMessage = "Cleared learned solutions & failed approaches") }
         }
     }
 

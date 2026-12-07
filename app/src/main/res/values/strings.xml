@@ -1,0 +1,13 @@
+<resources>
+    <string name="app_name">AutoMind</string>
+    <string name="nav_loop">Loop</string>
+    <string name="nav_workspace">Workspace</string>
+    <string name="nav_console">Console</string>
+    <string name="nav_memory">Memory</string>
+    <string name="action_run_repair">Run Repair Loop</string>
+    <string name="action_run_tests">Run Tests</string>
+    <string name="action_reset">Reset Broken</string>
+    <string name="action_new_assignment">New Assignment</string>
+    <string name="action_save_file">Save File</string>
+    <string name="action_execute">Execute</string>
+</resources>

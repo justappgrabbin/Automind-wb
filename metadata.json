@@ -1,0 +1,6 @@
+{
+  "name": "AutoMind",
+  "description": "Deterministic closed-loop coding agent and executable development environment that reads, diagnoses, repairs, tests, and learns from real software failures without an LLM.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
